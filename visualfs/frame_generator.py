@@ -1,9 +1,10 @@
 """PNG frame generation for VisualFS."""
 
 from pathlib import Path
+
+import numpy as np
 from PIL import Image
 
-from visualfs.bitstream import bytes_to_bits
 from visualfs.checksum import crc32_bytes
 from visualfs.header import FrameHeader
 
@@ -51,21 +52,22 @@ def create_frame_image(
         raise ValueError("header payload_size does not match payload length")
 
     cell_cols, cell_rows = cell_dimensions(width, height, cell_size)
-    cell_pixels = bytearray(BLACK for _ in range(cell_cols * cell_rows))
+    total_cells = cell_cols * cell_rows
+    buf = np.zeros(total_cells, dtype=np.uint8)
 
-    header_bits = list(bytes_to_bits(header.pack()))
+    header_bytes = header.pack()
+    header_bits = np.unpackbits(np.frombuffer(header_bytes, dtype=np.uint8))
     header_capacity = cell_cols * HEADER_CELL_ROWS
-    if len(header_bits) > header_capacity:
+    if header_bits.size > header_capacity:
         raise ValueError("header does not fit in the configured header region")
-
-    for index, bit in enumerate(header_bits):
-        cell_pixels[index] = WHITE if bit else BLACK
+    buf[: header_bits.size] = header_bits * WHITE
 
     data_start = cell_cols * HEADER_CELL_ROWS
-    for index, bit in enumerate(bytes_to_bits(payload)):
-        cell_pixels[data_start + index] = WHITE if bit else BLACK
+    if payload:
+        payload_bits = np.unpackbits(np.frombuffer(payload, dtype=np.uint8))
+        buf[data_start : data_start + payload_bits.size] = payload_bits * WHITE
 
-    small = Image.frombytes("L", (cell_cols, cell_rows), bytes(cell_pixels))
+    small = Image.frombytes("L", (cell_cols, cell_rows), buf.tobytes())
     return small.resize((width, height), Image.Resampling.NEAREST)
 
 

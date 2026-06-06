@@ -7,6 +7,8 @@ from typing import Any
 
 from visualfs.checksum import sha256_file
 
+METADATA_VERSION = 1
+
 
 @dataclass(frozen=True)
 class FileMetadata:
@@ -14,17 +16,37 @@ class FileMetadata:
     original_extension: str
     filesize: int
     sha256: str
+    width: int | None = None
+    height: int | None = None
+    cell_size: int | None = None
+    version: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "filename": self.filename,
             "original_extension": self.original_extension,
             "filesize": self.filesize,
             "sha256": self.sha256,
         }
+        if self.width is not None:
+            data["width"] = self.width
+        if self.height is not None:
+            data["height"] = self.height
+        if self.cell_size is not None:
+            data["cell_size"] = self.cell_size
+        if self.version is not None:
+            data["version"] = self.version
+        return data
 
 
-def build_metadata(path: str | Path) -> FileMetadata:
+def build_metadata(
+    path: str | Path,
+    *,
+    width: int | None = None,
+    height: int | None = None,
+    cell_size: int | None = None,
+    version: int | None = METADATA_VERSION,
+) -> FileMetadata:
     file_path = Path(path)
     stat = file_path.stat()
     return FileMetadata(
@@ -32,6 +54,10 @@ def build_metadata(path: str | Path) -> FileMetadata:
         original_extension=file_path.suffix,
         filesize=stat.st_size,
         sha256=sha256_file(file_path),
+        width=width,
+        height=height,
+        cell_size=cell_size,
+        version=version,
     )
 
 
@@ -61,10 +87,24 @@ def metadata_from_bytes(data: bytes) -> FileMetadata:
         raise ValueError("metadata sha256 must be a 64-character hex string")
     int(raw["sha256"], 16)
 
+    width = raw.get("width")
+    height = raw.get("height")
+    cell_size = raw.get("cell_size")
+    version = raw.get("version")
+    for name, value in (("width", width), ("height", height), ("cell_size", cell_size)):
+        if value is not None and (not isinstance(value, int) or value <= 0):
+            raise ValueError(f"metadata {name} must be a positive integer")
+    if version is not None and (not isinstance(version, int) or version <= 0):
+        raise ValueError("metadata version must be a positive integer")
+
     return FileMetadata(
         filename=raw["filename"],
         original_extension=raw["original_extension"],
         filesize=raw["filesize"],
         sha256=raw["sha256"].lower(),
+        width=width,
+        height=height,
+        cell_size=cell_size,
+        version=version,
     )
 

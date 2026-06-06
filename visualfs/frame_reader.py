@@ -2,10 +2,10 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+
+import numpy as np
 from PIL import Image
 
-from visualfs.bitstream import bits_to_bytes
-from visualfs.checksum import crc32_bytes
 from visualfs.frame_generator import (
     BLACK,
     DEFAULT_CELL_SIZE,
@@ -16,6 +16,7 @@ from visualfs.frame_generator import (
     cell_dimensions,
     frame_payload_capacity,
 )
+from visualfs.checksum import crc32_bytes
 from visualfs.header import HEADER_SIZE, FrameHeader, HeaderError, unpack_header
 
 
@@ -30,31 +31,25 @@ class DecodedFrame:
     payload: bytes
 
 
-def _sample_bit(image: Image.Image, x_cell: int, y_cell: int, cell_size: int) -> int:
-    value = image.getpixel((x_cell * cell_size, y_cell * cell_size))
-    if value == BLACK:
-        return 0
-    if value == WHITE:
-        return 1
-    raise FrameReadError(
-        f"non-binary pixel value {value!r} at cell ({x_cell}, {y_cell})"
-    )
+def _sample_cells(image: Image.Image, cell_size: int) -> np.ndarray:
+    arr = np.asarray(image, dtype=np.uint8)
+    return arr[::cell_size, ::cell_size].reshape(-1)
 
 
-def _read_bits(
-    image: Image.Image,
-    *,
-    start_cell: int,
-    bit_count: int,
-    cell_cols: int,
-    cell_size: int,
-) -> list[int]:
-    bits: list[int] = []
-    for offset in range(bit_count):
-        cell_index = start_cell + offset
-        y_cell, x_cell = divmod(cell_index, cell_cols)
-        bits.append(_sample_bit(image, x_cell, y_cell, cell_size))
-    return bits
+def _cells_to_bytes(cells: np.ndarray, byte_count: int) -> bytes:
+    needed_bits = byte_count * 8
+    if cells.size < needed_bits:
+        raise FrameReadError("not enough cells to decode requested bytes")
+    region = cells[:needed_bits]
+    is_white = region == WHITE
+    is_black = region == BLACK
+    if not np.all(is_white | is_black):
+        bad = np.where(~(is_white | is_black))[0][0]
+        raise FrameReadError(
+            f"non-binary pixel value {int(region[bad])!r} at cell index {int(bad)}"
+        )
+    bits = is_white.astype(np.uint8)
+    return np.packbits(bits).tobytes()[:byte_count]
 
 
 def read_frame(
@@ -75,32 +70,22 @@ def read_frame(
                 f"{frame_path} has size {raw_image.size}; expected {(width, height)}"
             )
         image = raw_image.convert("L")
-        header_bits = _read_bits(
-            image,
-            start_cell=0,
-            bit_count=HEADER_SIZE * 8,
-            cell_cols=cell_cols,
-            cell_size=cell_size,
-        )
-        try:
-            header = unpack_header(bits_to_bytes(header_bits, HEADER_SIZE))
-        except HeaderError as exc:
-            raise FrameReadError(f"{frame_path} has an invalid header: {exc}") from exc
+        cells = _sample_cells(image, cell_size)
 
-        if header.payload_size > capacity:
-            raise FrameReadError(
-                f"{frame_path} payload size {header.payload_size} exceeds "
-                f"frame capacity {capacity}"
-            )
+    try:
+        header = unpack_header(_cells_to_bytes(cells, HEADER_SIZE))
+    except HeaderError as exc:
+        raise FrameReadError(f"{frame_path} has an invalid header: {exc}") from exc
 
-        payload_bits = _read_bits(
-            image,
-            start_cell=cell_cols * HEADER_CELL_ROWS,
-            bit_count=header.payload_size * 8,
-            cell_cols=cell_cols,
-            cell_size=cell_size,
+    if header.payload_size > capacity:
+        raise FrameReadError(
+            f"{frame_path} payload size {header.payload_size} exceeds "
+            f"frame capacity {capacity}"
         )
-        payload = bits_to_bytes(payload_bits, header.payload_size)
+
+    data_start = cell_cols * HEADER_CELL_ROWS
+    payload_cells = cells[data_start:]
+    payload = _cells_to_bytes(payload_cells, header.payload_size)
 
     actual_crc32 = crc32_bytes(payload)
     if actual_crc32 != header.crc32:
@@ -111,3 +96,81 @@ def read_frame(
 
     return DecodedFrame(path=frame_path, header=header, payload=payload)
 
+
+def detect_frame_parameters(
+    path: str | Path,
+    *,
+    preferred_cell_size: int = DEFAULT_CELL_SIZE,
+) -> tuple[int, int, int]:
+    """Detect (width, height, cell_size) from a VisualFS PNG via header magic.
+
+    The width and height come from the PNG itself. The cell size is found by
+    trying candidate divisors of gcd(width, height) until the header decodes
+    cleanly (magic + structural validation + payload CRC).
+    """
+    frame_path = Path(path)
+    with Image.open(frame_path) as raw_image:
+        width, height = raw_image.size
+        image = raw_image.convert("L")
+        arr = np.asarray(image, dtype=np.uint8)
+
+    candidates = _cell_size_candidates(width, height, preferred=preferred_cell_size)
+    if not candidates:
+        raise FrameReadError(
+            f"{frame_path} has no viable cell sizes for size {(width, height)}"
+        )
+
+    last_error: Exception | None = None
+    for cell_size in candidates:
+        try:
+            _verify_frame_one(arr, width, height, cell_size)
+        except (FrameReadError, HeaderError, ValueError) as exc:
+            last_error = exc
+            continue
+        return width, height, cell_size
+
+    raise FrameReadError(
+        f"{frame_path} could not be decoded with any candidate cell size "
+        f"(last error: {last_error})"
+    )
+
+
+def _cell_size_candidates(
+    width: int, height: int, *, preferred: int
+) -> list[int]:
+    from math import gcd
+
+    g = gcd(width, height)
+    divisors: list[int] = []
+    for d in range(1, g + 1):
+        if g % d == 0 and width % d == 0 and height % d == 0:
+            cell_rows = height // d
+            if cell_rows > HEADER_CELL_ROWS:
+                divisors.append(d)
+
+    ordered: list[int] = []
+    if preferred in divisors:
+        ordered.append(preferred)
+    for d in divisors:
+        if d != preferred:
+            ordered.append(d)
+    return ordered
+
+
+def _verify_frame_one(
+    arr: np.ndarray, width: int, height: int, cell_size: int
+) -> None:
+    cell_cols, _ = cell_dimensions(width, height, cell_size)
+    capacity = frame_payload_capacity(width, height, cell_size)
+    cells = arr[::cell_size, ::cell_size].reshape(-1)
+
+    header = unpack_header(_cells_to_bytes(cells, HEADER_SIZE))
+    if header.frame_number != 1:
+        raise FrameReadError("candidate cell size does not yield frame 1")
+    if header.payload_size > capacity:
+        raise FrameReadError("candidate cell size yields oversized payload")
+
+    data_start = cell_cols * HEADER_CELL_ROWS
+    payload = _cells_to_bytes(cells[data_start:], header.payload_size)
+    if crc32_bytes(payload) != header.crc32:
+        raise FrameReadError("candidate cell size yields CRC mismatch")

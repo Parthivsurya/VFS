@@ -1,16 +1,36 @@
 """Video helpers for generated VisualFS PNG frames."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from visualfs.decoder import DecodeResult, decode_frames
 from visualfs.encoder import EncodeResult, encode_file
 from visualfs.frame_generator import DEFAULT_CELL_SIZE, DEFAULT_HEIGHT, DEFAULT_WIDTH
 from visualfs.metadata import FileMetadata
+
+
+X264_PRESETS = (
+    "ultrafast",
+    "superfast",
+    "veryfast",
+    "faster",
+    "fast",
+    "medium",
+    "slow",
+    "slower",
+    "veryslow",
+    "placebo",
+)
+DEFAULT_PRESET = "medium"
+
+
+ProgressCallback = Callable[[int, int | None], None]
 
 
 class VideoExportError(ValueError):
@@ -100,6 +120,14 @@ def _frame_numbers(frames_dir: Path) -> list[int]:
     return numbers
 
 
+def _validate_preset(preset: str) -> str:
+    if preset not in X264_PRESETS:
+        raise VideoExportError(
+            f"unknown x264 preset {preset!r}; expected one of {X264_PRESETS}"
+        )
+    return preset
+
+
 def _video_command(
     ffmpeg: str,
     frames_dir: Path,
@@ -108,6 +136,7 @@ def _video_command(
     fps: float,
     frame_count: int,
     overwrite: bool,
+    preset: str = DEFAULT_PRESET,
 ) -> list[str]:
     return [
         ffmpeg,
@@ -126,7 +155,7 @@ def _video_command(
         "-c:v",
         "libx264",
         "-preset",
-        "veryslow",
+        preset,
         "-crf",
         "0",
         "-pix_fmt",
@@ -176,12 +205,78 @@ def _extract_command(
     ]
 
 
+def _resolve_ffmpeg_progress(
+    progress: ProgressCallback | bool | None, stage: str
+) -> ProgressCallback | None:
+    if progress is None or progress is False:
+        return None
+    if progress is True:
+        return _stderr_ffmpeg_progress(stage)
+    return progress
+
+
+def _stderr_ffmpeg_progress(stage: str) -> ProgressCallback:
+    is_tty = sys.stderr.isatty()
+
+    def report(current: int, total: int | None) -> None:
+        suffix = f"/{total}" if total else ""
+        if is_tty:
+            sys.stderr.write(f"\r{stage}: frame {current}{suffix}")
+        else:
+            sys.stderr.write(f"{stage}: frame {current}{suffix}\n")
+        sys.stderr.flush()
+
+    return report
+
+
+def _run_ffmpeg_streaming(
+    command: list[str],
+    *,
+    total: int | None,
+    progress: ProgressCallback | bool | None,
+    stage: str,
+) -> tuple[int, str, str]:
+    """Run ffmpeg with streamed -progress output and return (rc, stdout, stderr)."""
+    report = _resolve_ffmpeg_progress(progress, stage)
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    assert process.stdout is not None
+    assert process.stderr is not None
+
+    stdout_chunks: list[str] = []
+    last_frame: int | None = None
+    for line in process.stdout:
+        stdout_chunks.append(line)
+        key, _, value = line.partition("=")
+        if key == "frame":
+            try:
+                last_frame = int(value)
+            except ValueError:
+                continue
+            if report is not None:
+                report(last_frame, total)
+
+    stderr_text = process.stderr.read()
+    rc = process.wait()
+    if report is not None and sys.stderr.isatty():
+        sys.stderr.write("\n")
+        sys.stderr.flush()
+    return rc, "".join(stdout_chunks), stderr_text
+
+
 def export_video(
     frames_dir: str | Path,
     output_path: str | Path,
     *,
     fps: float = 60.0,
     overwrite: bool = False,
+    preset: str = DEFAULT_PRESET,
+    progress: ProgressCallback | bool | None = True,
 ) -> VideoExportResult:
     """Export a contiguous frame_000001.png sequence as lossless H.264 video."""
     source_dir = Path(frames_dir)
@@ -193,6 +288,7 @@ def export_video(
     if destination.exists() and not overwrite:
         raise FileExistsError(f"output video already exists: {destination}")
 
+    _validate_preset(preset)
     numbers = _frame_numbers(source_dir)
     destination.parent.mkdir(parents=True, exist_ok=True)
 
@@ -203,13 +299,19 @@ def export_video(
         fps=fps,
         frame_count=len(numbers),
         overwrite=overwrite,
+        preset=preset,
     )
-    completed = subprocess.run(command, capture_output=True, text=True, check=False)
-    if completed.returncode != 0:
-        message = completed.stderr.strip() or completed.stdout.strip()
+    rc, stdout_text, stderr_text = _run_ffmpeg_streaming(
+        command,
+        total=len(numbers),
+        progress=progress,
+        stage="ffmpeg encode",
+    )
+    if rc != 0:
+        message = stderr_text.strip() or stdout_text.strip()
         raise VideoExportError(f"ffmpeg failed: {message}")
 
-    encoded_frames = _encoded_frame_count(completed.stdout)
+    encoded_frames = _encoded_frame_count(stdout_text)
     if encoded_frames is not None and encoded_frames != len(numbers):
         destination.unlink(missing_ok=True)
         raise VideoExportError(
@@ -236,6 +338,8 @@ def _encode_video_with_frames(
     width: int,
     height: int,
     cell_size: int,
+    preset: str,
+    progress: ProgressCallback | bool | None,
 ) -> VideoEncodeResult:
     encoded: EncodeResult = encode_file(
         input_path,
@@ -244,12 +348,15 @@ def _encode_video_with_frames(
         height=height,
         cell_size=cell_size,
         force=overwrite_frames,
+        progress=progress,
     )
     video = export_video(
         frames_dir,
         output_path,
         fps=fps,
         overwrite=overwrite_video,
+        preset=preset,
+        progress=progress,
     )
     return VideoEncodeResult(
         input_path=encoded.input_path,
@@ -273,6 +380,8 @@ def encode_video(
     width: int = DEFAULT_WIDTH,
     height: int = DEFAULT_HEIGHT,
     cell_size: int = DEFAULT_CELL_SIZE,
+    preset: str = DEFAULT_PRESET,
+    progress: ProgressCallback | bool | None = True,
 ) -> VideoEncodeResult:
     """Encode any input file directly into a lossless VisualFS video."""
     destination = Path(output_path)
@@ -292,6 +401,8 @@ def encode_video(
             width=width,
             height=height,
             cell_size=cell_size,
+            preset=preset,
+            progress=progress,
         )
 
     if keep_frames:
@@ -307,6 +418,8 @@ def encode_video(
             width=width,
             height=height,
             cell_size=cell_size,
+            preset=preset,
+            progress=progress,
         )
 
     with tempfile.TemporaryDirectory(prefix="visualfs_frames_") as temporary:
@@ -322,6 +435,8 @@ def encode_video(
             width=width,
             height=height,
             cell_size=cell_size,
+            preset=preset,
+            progress=progress,
         )
 
 
@@ -330,6 +445,7 @@ def extract_video_frames(
     frames_dir: str | Path,
     *,
     overwrite: bool = False,
+    progress: ProgressCallback | bool | None = True,
 ) -> VideoFrameExtractionResult:
     """Extract a VisualFS video back into frame_000001.png-style PNG frames."""
     source = Path(video_path)
@@ -354,9 +470,14 @@ def extract_video_frames(
         destination,
         overwrite=overwrite,
     )
-    completed = subprocess.run(command, capture_output=True, text=True, check=False)
-    if completed.returncode != 0:
-        message = completed.stderr.strip() or completed.stdout.strip()
+    rc, stdout_text, stderr_text = _run_ffmpeg_streaming(
+        command,
+        total=None,
+        progress=progress,
+        stage="ffmpeg extract",
+    )
+    if rc != 0:
+        message = stderr_text.strip() or stdout_text.strip()
         raise VideoDecodeError(f"ffmpeg failed: {message}")
 
     try:
@@ -378,9 +499,10 @@ def _decode_from_extracted_frames(
     *,
     keep_frames: bool,
     overwrite_output: bool,
-    width: int,
-    height: int,
-    cell_size: int,
+    width: int | None,
+    height: int | None,
+    cell_size: int | None,
+    progress: ProgressCallback | bool | None,
 ) -> VideoDecodeResult:
     decoded: DecodeResult = decode_frames(
         frames_dir,
@@ -389,6 +511,7 @@ def _decode_from_extracted_frames(
         width=width,
         height=height,
         cell_size=cell_size,
+        progress=progress,
     )
     return VideoDecodeResult(
         video_path=video_path,
@@ -408,15 +531,18 @@ def decode_video(
     keep_frames: bool = False,
     overwrite_frames: bool = False,
     overwrite_output: bool = False,
-    width: int = DEFAULT_WIDTH,
-    height: int = DEFAULT_HEIGHT,
-    cell_size: int = DEFAULT_CELL_SIZE,
+    width: int | None = None,
+    height: int | None = None,
+    cell_size: int | None = None,
+    progress: ProgressCallback | bool | None = True,
 ) -> VideoDecodeResult:
     """Decode a lossless VisualFS video directly into the original file."""
     source = Path(video_path)
     if frames_dir is not None:
         extracted_dir = Path(frames_dir)
-        extract_video_frames(source, extracted_dir, overwrite=overwrite_frames)
+        extract_video_frames(
+            source, extracted_dir, overwrite=overwrite_frames, progress=progress
+        )
         return _decode_from_extracted_frames(
             source,
             extracted_dir,
@@ -426,11 +552,14 @@ def decode_video(
             width=width,
             height=height,
             cell_size=cell_size,
+            progress=progress,
         )
 
     if keep_frames:
         extracted_dir = Path(tempfile.mkdtemp(prefix="visualfs_frames_"))
-        extract_video_frames(source, extracted_dir, overwrite=True)
+        extract_video_frames(
+            source, extracted_dir, overwrite=True, progress=progress
+        )
         return _decode_from_extracted_frames(
             source,
             extracted_dir,
@@ -440,11 +569,14 @@ def decode_video(
             width=width,
             height=height,
             cell_size=cell_size,
+            progress=progress,
         )
 
     with tempfile.TemporaryDirectory(prefix="visualfs_frames_") as temporary:
         extracted_dir = Path(temporary)
-        extract_video_frames(source, extracted_dir, overwrite=True)
+        extract_video_frames(
+            source, extracted_dir, overwrite=True, progress=progress
+        )
         return _decode_from_extracted_frames(
             source,
             extracted_dir,
@@ -454,4 +586,5 @@ def decode_video(
             width=width,
             height=height,
             cell_size=cell_size,
+            progress=progress,
         )

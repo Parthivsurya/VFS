@@ -1,8 +1,10 @@
 """File-to-frame encoder."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from math import ceil
 from pathlib import Path
+import sys
 
 from visualfs.frame_generator import (
     DEFAULT_CELL_SIZE,
@@ -12,6 +14,24 @@ from visualfs.frame_generator import (
     save_frame,
 )
 from visualfs.metadata import FileMetadata, build_metadata, metadata_to_bytes
+
+
+ProgressCallback = Callable[[int, int], None]
+
+
+def _stderr_progress(stage: str) -> ProgressCallback:
+    is_tty = sys.stderr.isatty()
+    end = "" if is_tty else "\n"
+    sep = "\r" if is_tty else ""
+
+    def report(current: int, total: int) -> None:
+        sys.stderr.write(f"{sep}{stage}: frame {current}/{total}{end}")
+        sys.stderr.flush()
+        if current == total and is_tty:
+            sys.stderr.write("\n")
+            sys.stderr.flush()
+
+    return report
 
 
 @dataclass(frozen=True)
@@ -35,6 +55,7 @@ def encode_file(
     height: int = DEFAULT_HEIGHT,
     cell_size: int = DEFAULT_CELL_SIZE,
     force: bool = False,
+    progress: ProgressCallback | bool | None = True,
 ) -> EncodeResult:
     """Encode a binary file into VisualFS PNG frames."""
     source = Path(input_path)
@@ -53,7 +74,9 @@ def encode_file(
             frame.unlink()
 
     capacity = frame_payload_capacity(width, height, cell_size)
-    metadata = build_metadata(source)
+    metadata = build_metadata(
+        source, width=width, height=height, cell_size=cell_size
+    )
     metadata_payload = metadata_to_bytes(metadata)
     if len(metadata_payload) > capacity:
         raise ValueError(
@@ -63,6 +86,7 @@ def encode_file(
 
     data_frames = ceil(metadata.filesize / capacity) if metadata.filesize else 0
     total_frames = 1 + data_frames
+    report = _resolve_progress(progress, "encode")
 
     save_frame(
         metadata_payload,
@@ -73,6 +97,8 @@ def encode_file(
         height=height,
         cell_size=cell_size,
     )
+    if report is not None:
+        report(1, total_frames)
 
     frame_number = 2
     with source.open("rb") as file:
@@ -86,6 +112,8 @@ def encode_file(
                 height=height,
                 cell_size=cell_size,
             )
+            if report is not None:
+                report(frame_number, total_frames)
             frame_number += 1
 
     return EncodeResult(
@@ -95,4 +123,14 @@ def encode_file(
         total_frames=total_frames,
         payload_capacity=capacity,
     )
+
+
+def _resolve_progress(
+    progress: ProgressCallback | bool | None, stage: str
+) -> ProgressCallback | None:
+    if progress is None or progress is False:
+        return None
+    if progress is True:
+        return _stderr_progress(stage)
+    return progress
 

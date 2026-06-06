@@ -7,13 +7,46 @@ from visualfs.checksum import sha256_file
 from visualfs.decoder import decode_frames
 from visualfs.encoder import encode_file
 from visualfs.frame_generator import DEFAULT_CELL_SIZE, DEFAULT_HEIGHT, DEFAULT_WIDTH
-from visualfs.video import decode_video, encode_video, export_video
+from visualfs.video import (
+    DEFAULT_PRESET,
+    X264_PRESETS,
+    decode_video,
+    encode_video,
+    export_video,
+)
 
 
-def _add_frame_options(parser: ArgumentParser) -> None:
+def _add_encode_frame_options(parser: ArgumentParser) -> None:
     parser.add_argument("--width", type=int, default=DEFAULT_WIDTH)
     parser.add_argument("--height", type=int, default=DEFAULT_HEIGHT)
     parser.add_argument("--cell-size", type=int, default=DEFAULT_CELL_SIZE)
+
+
+def _add_decode_frame_options(parser: ArgumentParser) -> None:
+    parser.add_argument(
+        "--width",
+        type=int,
+        default=None,
+        help="override frame width (auto-detected from frame 1 PNG by default)",
+    )
+    parser.add_argument(
+        "--height",
+        type=int,
+        default=None,
+        help="override frame height (auto-detected from frame 1 PNG by default)",
+    )
+    parser.add_argument(
+        "--cell-size",
+        type=int,
+        default=None,
+        help="override cell size (auto-detected from frame 1 by default)",
+    )
+
+
+def _add_quiet_flag(parser: ArgumentParser) -> None:
+    parser.add_argument(
+        "--quiet", action="store_true", help="suppress progress reporting"
+    )
 
 
 def build_parser() -> ArgumentParser:
@@ -31,12 +64,14 @@ def build_parser() -> ArgumentParser:
         action="store_true",
         help="replace existing frame_*.png files in the output directory",
     )
-    _add_frame_options(encode)
+    _add_encode_frame_options(encode)
+    _add_quiet_flag(encode)
 
     decode = subparsers.add_parser("decode", help="decode PNG frames into a file")
     decode.add_argument("frames", help="directory containing VisualFS PNG frames")
     decode.add_argument("output", help="path for recovered file")
-    _add_frame_options(decode)
+    _add_decode_frame_options(decode)
+    _add_quiet_flag(decode)
 
     verify = subparsers.add_parser("verify", help="print or compare a file SHA256 hash")
     verify.add_argument("file", help="file to hash")
@@ -51,6 +86,13 @@ def build_parser() -> ArgumentParser:
         action="store_true",
         help="replace the output video if it already exists",
     )
+    video.add_argument(
+        "--preset",
+        choices=X264_PRESETS,
+        default=DEFAULT_PRESET,
+        help=f"x264 preset (default: {DEFAULT_PRESET})",
+    )
+    _add_quiet_flag(video)
 
     encode_video_parser = subparsers.add_parser(
         "encode-video", help="encode any file directly as a VisualFS video"
@@ -77,7 +119,14 @@ def build_parser() -> ArgumentParser:
         action="store_true",
         help="replace existing frame_*.png files in --frames-dir",
     )
-    _add_frame_options(encode_video_parser)
+    encode_video_parser.add_argument(
+        "--preset",
+        choices=X264_PRESETS,
+        default=DEFAULT_PRESET,
+        help=f"x264 preset (default: {DEFAULT_PRESET})",
+    )
+    _add_encode_frame_options(encode_video_parser)
+    _add_quiet_flag(encode_video_parser)
 
     decode_video_parser = subparsers.add_parser(
         "decode-video", help="decode a VisualFS video into a file"
@@ -110,9 +159,14 @@ def build_parser() -> ArgumentParser:
         action="store_true",
         help="replace the recovered output file if it already exists",
     )
-    _add_frame_options(decode_video_parser)
+    _add_decode_frame_options(decode_video_parser)
+    _add_quiet_flag(decode_video_parser)
 
     return parser
+
+
+def _progress_flag(args: Namespace) -> bool:
+    return not getattr(args, "quiet", False)
 
 
 def _run_encode(args: Namespace) -> int:
@@ -123,6 +177,7 @@ def _run_encode(args: Namespace) -> int:
         height=args.height,
         cell_size=args.cell_size,
         force=args.force,
+        progress=_progress_flag(args),
     )
     print(f"encoded: {result.input_path}")
     print(f"frames: {result.total_frames}")
@@ -139,6 +194,7 @@ def _run_decode(args: Namespace) -> int:
         width=args.width,
         height=args.height,
         cell_size=args.cell_size,
+        progress=_progress_flag(args),
     )
     print(f"decoded: {result.output_path}")
     print(f"frames: {result.total_frames}")
@@ -166,6 +222,8 @@ def _run_video(args: Namespace) -> int:
         args.output,
         fps=args.fps,
         overwrite=args.overwrite,
+        preset=args.preset,
+        progress=_progress_flag(args),
     )
     print(f"video: {result.output_path}")
     print(f"frames: {result.frame_count}")
@@ -186,6 +244,8 @@ def _run_encode_video(args: Namespace) -> int:
         width=args.width,
         height=args.height,
         cell_size=args.cell_size,
+        preset=args.preset,
+        progress=_progress_flag(args),
     )
     print(f"encoded: {result.input_path}")
     print(f"video: {result.output_path}")
@@ -209,6 +269,7 @@ def _run_decode_video(args: Namespace) -> int:
         width=args.width,
         height=args.height,
         cell_size=args.cell_size,
+        progress=_progress_flag(args),
     )
     print(f"decoded: {result.output_path}")
     print(f"video: {result.video_path}")
