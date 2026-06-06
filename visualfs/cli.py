@@ -7,7 +7,7 @@ from visualfs.checksum import sha256_file
 from visualfs.decoder import decode_frames
 from visualfs.encoder import encode_file
 from visualfs.frame_generator import DEFAULT_CELL_SIZE, DEFAULT_HEIGHT, DEFAULT_WIDTH
-from visualfs.video import decode_video, export_video
+from visualfs.video import decode_video, encode_video, export_video
 
 
 def _add_frame_options(parser: ArgumentParser) -> None:
@@ -52,11 +52,45 @@ def build_parser() -> ArgumentParser:
         help="replace the output video if it already exists",
     )
 
+    encode_video_parser = subparsers.add_parser(
+        "encode-video", help="encode any file directly as a VisualFS video"
+    )
+    encode_video_parser.add_argument("input", help="input file to encode")
+    encode_video_parser.add_argument("output", help="output VisualFS video path")
+    encode_video_parser.add_argument("--fps", type=float, default=60.0)
+    encode_video_parser.add_argument(
+        "--frames-dir",
+        help="directory for generated PNG frames; defaults to a temporary directory",
+    )
+    encode_video_parser.add_argument(
+        "--keep-frames",
+        action="store_true",
+        help="keep generated frames when using the temporary frames directory",
+    )
+    encode_video_parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="replace the output video if it already exists",
+    )
+    encode_video_parser.add_argument(
+        "--overwrite-frames",
+        action="store_true",
+        help="replace existing frame_*.png files in --frames-dir",
+    )
+    _add_frame_options(encode_video_parser)
+
     decode_video_parser = subparsers.add_parser(
         "decode-video", help="decode a VisualFS video into a file"
     )
     decode_video_parser.add_argument("video", help="VisualFS video to decode")
-    decode_video_parser.add_argument("output", help="path for recovered file")
+    decode_video_parser.add_argument(
+        "output",
+        nargs="?",
+        help=(
+            "path for recovered file, or an existing directory; defaults to the "
+            "original filename from metadata"
+        ),
+    )
     decode_video_parser.add_argument(
         "--frames-dir",
         help="directory for extracted PNG frames; defaults to a temporary directory",
@@ -70,6 +104,11 @@ def build_parser() -> ArgumentParser:
         "--overwrite-frames",
         action="store_true",
         help="replace existing frame_*.png files in --frames-dir",
+    )
+    decode_video_parser.add_argument(
+        "--overwrite-output",
+        action="store_true",
+        help="replace the recovered output file if it already exists",
     )
     _add_frame_options(decode_video_parser)
 
@@ -135,6 +174,30 @@ def _run_video(args: Namespace) -> int:
     return 0
 
 
+def _run_encode_video(args: Namespace) -> int:
+    result = encode_video(
+        args.input,
+        args.output,
+        fps=args.fps,
+        frames_dir=args.frames_dir,
+        keep_frames=args.keep_frames,
+        overwrite_video=args.overwrite,
+        overwrite_frames=args.overwrite_frames,
+        width=args.width,
+        height=args.height,
+        cell_size=args.cell_size,
+    )
+    print(f"encoded: {result.input_path}")
+    print(f"video: {result.output_path}")
+    print(f"frames: {result.frame_count}")
+    print(f"fps: {result.fps:g}")
+    print(f"duration: {result.duration_seconds:.2f}s")
+    print(f"sha256: {result.metadata.sha256}")
+    if result.frames_dir is not None:
+        print(f"frames_dir: {result.frames_dir}")
+    return 0
+
+
 def _run_decode_video(args: Namespace) -> int:
     result = decode_video(
         args.video,
@@ -142,6 +205,7 @@ def _run_decode_video(args: Namespace) -> int:
         frames_dir=args.frames_dir,
         keep_frames=args.keep_frames,
         overwrite_frames=args.overwrite_frames,
+        overwrite_output=args.overwrite_output or args.output is not None,
         width=args.width,
         height=args.height,
         cell_size=args.cell_size,
@@ -170,6 +234,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_verify(args)
         if args.command == "video":
             return _run_video(args)
+        if args.command == "encode-video":
+            return _run_encode_video(args)
         if args.command == "decode-video":
             return _run_decode_video(args)
     except Exception as exc:

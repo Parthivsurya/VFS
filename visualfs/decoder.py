@@ -26,6 +26,16 @@ class DecodeResult:
     total_frames: int
 
 
+def _resolve_output_path(output_path: str | Path | None, metadata: FileMetadata) -> Path:
+    if output_path is None:
+        return Path(metadata.filename)
+
+    destination = Path(output_path)
+    if destination.exists() and destination.is_dir():
+        return destination / metadata.filename
+    return destination
+
+
 def _load_frames(
     frames_dir: Path,
     *,
@@ -77,15 +87,15 @@ def _load_frames(
 
 def decode_frames(
     frames_dir: str | Path,
-    output_path: str | Path,
+    output_path: str | Path | None = None,
     *,
+    overwrite: bool = True,
     width: int = DEFAULT_WIDTH,
     height: int = DEFAULT_HEIGHT,
     cell_size: int = DEFAULT_CELL_SIZE,
 ) -> DecodeResult:
     """Decode VisualFS PNG frames into the original file bytes."""
     source_dir = Path(frames_dir)
-    destination = Path(output_path)
     if not source_dir.is_dir():
         raise FileNotFoundError(f"frames directory does not exist: {source_dir}")
 
@@ -96,6 +106,9 @@ def decode_frames(
         cell_size=cell_size,
     )
     metadata = metadata_from_bytes(frames[1].payload)
+    destination = _resolve_output_path(output_path, metadata)
+    if destination.exists() and not overwrite:
+        raise FileExistsError(f"output file already exists: {destination}")
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     written = 0
@@ -127,4 +140,3 @@ def decode_frames(
         sha256=actual_sha256,
         total_frames=len(frames),
     )
-

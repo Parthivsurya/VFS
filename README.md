@@ -10,7 +10,7 @@ python3 -m pip install -e .
 
 ## Usage
 
-Encode a file:
+Encode any file to PNG frames:
 
 ```sh
 visualfs encode input.pdf output_frames/
@@ -35,10 +35,21 @@ Export generated frames as a 60 FPS video:
 visualfs video output_frames/ visualfs_60fps.mp4
 ```
 
-Decode directly from a VisualFS video:
+Encode any file directly to a VisualFS video:
 
 ```sh
-visualfs decode-video visualfs_60fps.mp4 recovered.pdf
+visualfs encode-video song.mp3 song.visualfs.mp4
+visualfs encode-video movie.mp4 movie.visualfs.mp4
+visualfs encode-video archive.zip archive.visualfs.mp4
+```
+
+Decode directly from a VisualFS video. If the output is omitted, VisualFS restores
+the original filename from metadata:
+
+```sh
+visualfs decode-video song.visualfs.mp4
+visualfs decode-video movie.visualfs.mp4 recovered_movie.mp4
+visualfs decode-video archive.visualfs.mp4 recovered_files/
 ```
 
 The video command uses `ffmpeg` from your PATH, or the optional `imageio-ffmpeg`

@@ -2,7 +2,9 @@ from pathlib import Path
 
 import pytest
 
+from visualfs.metadata import FileMetadata
 from visualfs.video import (
+    VideoEncodeResult,
     VideoExportError,
     _encoded_frame_count,
     _extract_command,
@@ -54,3 +56,20 @@ def test_extract_command_writes_numbered_png_frames(tmp_path):
     assert "0:v:0" in command
     assert "-start_number" in command
     assert str(tmp_path / "frame_%06d.png") in command
+
+
+def test_video_encode_result_reports_duration(tmp_path):
+    result = VideoEncodeResult(
+        input_path=Path("in.bin"),
+        output_path=Path("out.mp4"),
+        metadata=FileMetadata(
+            filename="in.bin",
+            original_extension=".bin",
+            filesize=0,
+            sha256="0" * 64,
+        ),
+        frame_count=120,
+        fps=60,
+    )
+
+    assert result.duration_seconds == 2

@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from visualfs.decoder import DecodeResult, decode_frames
+from visualfs.encoder import EncodeResult, encode_file
 from visualfs.frame_generator import DEFAULT_CELL_SIZE, DEFAULT_HEIGHT, DEFAULT_WIDTH
 from visualfs.metadata import FileMetadata
 
@@ -37,6 +38,20 @@ class VideoFrameExtractionResult:
     video_path: Path
     frames_dir: Path
     frame_count: int
+
+
+@dataclass(frozen=True)
+class VideoEncodeResult:
+    input_path: Path
+    output_path: Path
+    metadata: FileMetadata
+    frame_count: int
+    fps: float
+    frames_dir: Path | None = None
+
+    @property
+    def duration_seconds(self) -> float:
+        return self.frame_count / self.fps
 
 
 @dataclass(frozen=True)
@@ -209,6 +224,107 @@ def export_video(
     )
 
 
+def _encode_video_with_frames(
+    input_path: str | Path,
+    output_path: str | Path,
+    frames_dir: Path,
+    *,
+    fps: float,
+    keep_frames: bool,
+    overwrite_video: bool,
+    overwrite_frames: bool,
+    width: int,
+    height: int,
+    cell_size: int,
+) -> VideoEncodeResult:
+    encoded: EncodeResult = encode_file(
+        input_path,
+        frames_dir,
+        width=width,
+        height=height,
+        cell_size=cell_size,
+        force=overwrite_frames,
+    )
+    video = export_video(
+        frames_dir,
+        output_path,
+        fps=fps,
+        overwrite=overwrite_video,
+    )
+    return VideoEncodeResult(
+        input_path=encoded.input_path,
+        output_path=video.output_path,
+        metadata=encoded.metadata,
+        frame_count=encoded.total_frames,
+        fps=fps,
+        frames_dir=frames_dir if keep_frames else None,
+    )
+
+
+def encode_video(
+    input_path: str | Path,
+    output_path: str | Path,
+    *,
+    fps: float = 60.0,
+    frames_dir: str | Path | None = None,
+    keep_frames: bool = False,
+    overwrite_video: bool = False,
+    overwrite_frames: bool = False,
+    width: int = DEFAULT_WIDTH,
+    height: int = DEFAULT_HEIGHT,
+    cell_size: int = DEFAULT_CELL_SIZE,
+) -> VideoEncodeResult:
+    """Encode any input file directly into a lossless VisualFS video."""
+    destination = Path(output_path)
+    if destination.exists() and not overwrite_video:
+        raise FileExistsError(f"output video already exists: {destination}")
+
+    if frames_dir is not None:
+        frame_path = Path(frames_dir)
+        return _encode_video_with_frames(
+            input_path,
+            destination,
+            frame_path,
+            fps=fps,
+            keep_frames=True,
+            overwrite_video=overwrite_video,
+            overwrite_frames=overwrite_frames,
+            width=width,
+            height=height,
+            cell_size=cell_size,
+        )
+
+    if keep_frames:
+        frame_path = Path(tempfile.mkdtemp(prefix="visualfs_frames_"))
+        return _encode_video_with_frames(
+            input_path,
+            destination,
+            frame_path,
+            fps=fps,
+            keep_frames=True,
+            overwrite_video=overwrite_video,
+            overwrite_frames=True,
+            width=width,
+            height=height,
+            cell_size=cell_size,
+        )
+
+    with tempfile.TemporaryDirectory(prefix="visualfs_frames_") as temporary:
+        frame_path = Path(temporary)
+        return _encode_video_with_frames(
+            input_path,
+            destination,
+            frame_path,
+            fps=fps,
+            keep_frames=False,
+            overwrite_video=overwrite_video,
+            overwrite_frames=True,
+            width=width,
+            height=height,
+            cell_size=cell_size,
+        )
+
+
 def extract_video_frames(
     video_path: str | Path,
     frames_dir: str | Path,
@@ -258,9 +374,10 @@ def extract_video_frames(
 def _decode_from_extracted_frames(
     video_path: Path,
     frames_dir: Path,
-    output_path: str | Path,
+    output_path: str | Path | None,
     *,
     keep_frames: bool,
+    overwrite_output: bool,
     width: int,
     height: int,
     cell_size: int,
@@ -268,6 +385,7 @@ def _decode_from_extracted_frames(
     decoded: DecodeResult = decode_frames(
         frames_dir,
         output_path,
+        overwrite=overwrite_output,
         width=width,
         height=height,
         cell_size=cell_size,
@@ -284,11 +402,12 @@ def _decode_from_extracted_frames(
 
 def decode_video(
     video_path: str | Path,
-    output_path: str | Path,
+    output_path: str | Path | None = None,
     *,
     frames_dir: str | Path | None = None,
     keep_frames: bool = False,
     overwrite_frames: bool = False,
+    overwrite_output: bool = False,
     width: int = DEFAULT_WIDTH,
     height: int = DEFAULT_HEIGHT,
     cell_size: int = DEFAULT_CELL_SIZE,
@@ -303,6 +422,7 @@ def decode_video(
             extracted_dir,
             output_path,
             keep_frames=True,
+            overwrite_output=overwrite_output,
             width=width,
             height=height,
             cell_size=cell_size,
@@ -316,6 +436,7 @@ def decode_video(
             extracted_dir,
             output_path,
             keep_frames=True,
+            overwrite_output=overwrite_output,
             width=width,
             height=height,
             cell_size=cell_size,
@@ -329,6 +450,7 @@ def decode_video(
             extracted_dir,
             output_path,
             keep_frames=False,
+            overwrite_output=overwrite_output,
             width=width,
             height=height,
             cell_size=cell_size,
