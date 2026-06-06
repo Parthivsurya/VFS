@@ -1,0 +1,17 @@
+# Python/runtime noise
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# macOS
+.DS_Store
+
+# VisualFS generated artifacts
+output/
+output_frames/
+frames/
+frame_*.png
+
+# Local binary test inputs/outputs
+*.pdf
+
