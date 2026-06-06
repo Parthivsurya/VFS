@@ -7,6 +7,7 @@ from visualfs.checksum import sha256_file
 from visualfs.decoder import decode_frames
 from visualfs.encoder import encode_file
 from visualfs.frame_generator import DEFAULT_CELL_SIZE, DEFAULT_HEIGHT, DEFAULT_WIDTH
+from visualfs.video import export_video
 
 
 def _add_frame_options(parser: ArgumentParser) -> None:
@@ -40,6 +41,16 @@ def build_parser() -> ArgumentParser:
     verify = subparsers.add_parser("verify", help="print or compare a file SHA256 hash")
     verify.add_argument("file", help="file to hash")
     verify.add_argument("--expected", help="expected SHA256 hash to compare")
+
+    video = subparsers.add_parser("video", help="export PNG frames as a video")
+    video.add_argument("frames", help="directory containing frame_*.png files")
+    video.add_argument("output", help="output video path, usually .mp4")
+    video.add_argument("--fps", type=float, default=60.0, help="frames per second")
+    video.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="replace the output video if it already exists",
+    )
 
     return parser
 
@@ -89,6 +100,20 @@ def _run_verify(args: Namespace) -> int:
     return 1
 
 
+def _run_video(args: Namespace) -> int:
+    result = export_video(
+        args.frames,
+        args.output,
+        fps=args.fps,
+        overwrite=args.overwrite,
+    )
+    print(f"video: {result.output_path}")
+    print(f"frames: {result.frame_count}")
+    print(f"fps: {result.fps:g}")
+    print(f"duration: {result.duration_seconds:.2f}s")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -100,10 +125,11 @@ def main(argv: list[str] | None = None) -> int:
             return _run_decode(args)
         if args.command == "verify":
             return _run_verify(args)
+        if args.command == "video":
+            return _run_video(args)
     except Exception as exc:
         print(f"visualfs: error: {exc}", file=sys.stderr)
         return 1
 
     parser.error(f"unknown command {args.command!r}")
     return 2
-

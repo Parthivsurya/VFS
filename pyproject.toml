@@ -16,10 +16,12 @@ dependencies = [
 test = [
   "pytest>=8",
 ]
+video = [
+  "imageio-ffmpeg>=0.6",
+]
 
 [project.scripts]
 visualfs = "visualfs.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["visualfs*"]
-

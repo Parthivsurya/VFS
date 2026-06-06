@@ -11,7 +11,10 @@ output/
 output_frames/
 frames/
 frame_*.png
+*.avi
+*.mkv
+*.mov
+*.mp4
 
 # Local binary test inputs/outputs
 *.pdf
-

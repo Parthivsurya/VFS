@@ -29,6 +29,19 @@ visualfs verify recovered.pdf
 visualfs verify recovered.pdf --expected abc123...
 ```
 
+Export generated frames as a 60 FPS video:
+
+```sh
+visualfs video output_frames/ visualfs_60fps.mp4
+```
+
+The video command uses `ffmpeg` from your PATH, or the optional `imageio-ffmpeg`
+package:
+
+```sh
+python3 -m pip install -e ".[video]"
+```
+
 The default frame settings match the v1 specification:
 
 - Resolution: `1920x1080`
@@ -44,4 +57,3 @@ magic(4) frame_number(u32) total_frames(u32) payload_size(u32) crc32(u32)
 ```
 
 Frame numbers are 1-based. Frame `1` is always the metadata frame.
-
