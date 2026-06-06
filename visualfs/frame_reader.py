@@ -10,8 +10,13 @@ from visualfs.frame_generator import (
     BLACK,
     DEFAULT_CELL_SIZE,
     DEFAULT_HEIGHT,
+    DEFAULT_MODE,
     DEFAULT_WIDTH,
+    GRAY2_LEVELS,
     HEADER_CELL_ROWS,
+    MODE_BW1,
+    MODE_GRAY2,
+    SUPPORTED_MODES,
     WHITE,
     cell_dimensions,
     frame_payload_capacity,
@@ -36,7 +41,8 @@ def _sample_cells(image: Image.Image, cell_size: int) -> np.ndarray:
     return arr[::cell_size, ::cell_size].reshape(-1)
 
 
-def _cells_to_bytes(cells: np.ndarray, byte_count: int) -> bytes:
+def _header_cells_to_bytes(cells: np.ndarray, byte_count: int) -> bytes:
+    """Header is always binary (1 bpc) regardless of mode."""
     needed_bits = byte_count * 8
     if cells.size < needed_bits:
         raise FrameReadError("not enough cells to decode requested bytes")
@@ -46,10 +52,38 @@ def _cells_to_bytes(cells: np.ndarray, byte_count: int) -> bytes:
     if not np.all(is_white | is_black):
         bad = np.where(~(is_white | is_black))[0][0]
         raise FrameReadError(
-            f"non-binary pixel value {int(region[bad])!r} at cell index {int(bad)}"
+            f"non-binary pixel value {int(region[bad])!r} at header cell index {int(bad)}"
         )
     bits = is_white.astype(np.uint8)
     return np.packbits(bits).tobytes()[:byte_count]
+
+
+def _data_cells_to_bytes(cells: np.ndarray, byte_count: int, mode: str) -> bytes:
+    if mode == MODE_BW1:
+        return _header_cells_to_bytes(cells, byte_count)
+    if mode == MODE_GRAY2:
+        needed_cells = byte_count * 4
+        if cells.size < needed_cells:
+            raise FrameReadError("not enough cells to decode requested bytes")
+        region = cells[:needed_cells]
+        codes = np.full(region.size, 255, dtype=np.int16)
+        for code, level in enumerate(GRAY2_LEVELS):
+            codes[region == level] = code
+        if np.any(codes == 255):
+            bad = int(np.where(codes == 255)[0][0])
+            raise FrameReadError(
+                f"non-quaternary pixel value {int(region[bad])!r} "
+                f"at data cell index {bad}"
+            )
+        codes = codes.astype(np.uint8).reshape(-1, 4)
+        packed = (
+            (codes[:, 0] << 6)
+            | (codes[:, 1] << 4)
+            | (codes[:, 2] << 2)
+            | codes[:, 3]
+        ).astype(np.uint8)
+        return packed.tobytes()
+    raise FrameReadError(f"unknown mode {mode!r}; expected one of {SUPPORTED_MODES}")
 
 
 def read_frame(
@@ -58,11 +92,12 @@ def read_frame(
     width: int = DEFAULT_WIDTH,
     height: int = DEFAULT_HEIGHT,
     cell_size: int = DEFAULT_CELL_SIZE,
+    mode: str = DEFAULT_MODE,
 ) -> DecodedFrame:
     """Read and validate one PNG visual frame."""
     frame_path = Path(path)
     cell_cols, _ = cell_dimensions(width, height, cell_size)
-    capacity = frame_payload_capacity(width, height, cell_size)
+    capacity = frame_payload_capacity(width, height, cell_size, mode)
 
     with Image.open(frame_path) as raw_image:
         if raw_image.size != (width, height):
@@ -73,7 +108,7 @@ def read_frame(
         cells = _sample_cells(image, cell_size)
 
     try:
-        header = unpack_header(_cells_to_bytes(cells, HEADER_SIZE))
+        header = unpack_header(_header_cells_to_bytes(cells, HEADER_SIZE))
     except HeaderError as exc:
         raise FrameReadError(f"{frame_path} has an invalid header: {exc}") from exc
 
@@ -85,7 +120,7 @@ def read_frame(
 
     data_start = cell_cols * HEADER_CELL_ROWS
     payload_cells = cells[data_start:]
-    payload = _cells_to_bytes(payload_cells, header.payload_size)
+    payload = _data_cells_to_bytes(payload_cells, header.payload_size, mode)
 
     actual_crc32 = crc32_bytes(payload)
     if actual_crc32 != header.crc32:
@@ -101,37 +136,37 @@ def detect_frame_parameters(
     path: str | Path,
     *,
     preferred_cell_size: int = DEFAULT_CELL_SIZE,
-) -> tuple[int, int, int]:
-    """Detect (width, height, cell_size) from a VisualFS PNG via header magic.
-
-    The width and height come from the PNG itself. The cell size is found by
-    trying candidate divisors of gcd(width, height) until the header decodes
-    cleanly (magic + structural validation + payload CRC).
-    """
+    preferred_mode: str = DEFAULT_MODE,
+) -> tuple[int, int, int, str]:
+    """Detect (width, height, cell_size, mode) from a VisualFS PNG."""
     frame_path = Path(path)
     with Image.open(frame_path) as raw_image:
         width, height = raw_image.size
         image = raw_image.convert("L")
         arr = np.asarray(image, dtype=np.uint8)
 
-    candidates = _cell_size_candidates(width, height, preferred=preferred_cell_size)
-    if not candidates:
+    cell_size_candidates = _cell_size_candidates(
+        width, height, preferred=preferred_cell_size
+    )
+    if not cell_size_candidates:
         raise FrameReadError(
             f"{frame_path} has no viable cell sizes for size {(width, height)}"
         )
+    mode_candidates = _mode_candidates(preferred=preferred_mode)
 
     last_error: Exception | None = None
-    for cell_size in candidates:
-        try:
-            _verify_frame_one(arr, width, height, cell_size)
-        except (FrameReadError, HeaderError, ValueError) as exc:
-            last_error = exc
-            continue
-        return width, height, cell_size
+    for cell_size in cell_size_candidates:
+        for mode in mode_candidates:
+            try:
+                _verify_frame_one(arr, width, height, cell_size, mode)
+            except (FrameReadError, HeaderError, ValueError) as exc:
+                last_error = exc
+                continue
+            return width, height, cell_size, mode
 
     raise FrameReadError(
-        f"{frame_path} could not be decoded with any candidate cell size "
-        f"(last error: {last_error})"
+        f"{frame_path} could not be decoded with any candidate (cell_size, mode); "
+        f"last error: {last_error}"
     )
 
 
@@ -157,20 +192,30 @@ def _cell_size_candidates(
     return ordered
 
 
+def _mode_candidates(*, preferred: str) -> list[str]:
+    ordered = [preferred] if preferred in SUPPORTED_MODES else []
+    for mode in SUPPORTED_MODES:
+        if mode not in ordered:
+            ordered.append(mode)
+    return ordered
+
+
 def _verify_frame_one(
-    arr: np.ndarray, width: int, height: int, cell_size: int
+    arr: np.ndarray, width: int, height: int, cell_size: int, mode: str
 ) -> None:
     cell_cols, _ = cell_dimensions(width, height, cell_size)
-    capacity = frame_payload_capacity(width, height, cell_size)
+    capacity = frame_payload_capacity(width, height, cell_size, mode)
     cells = arr[::cell_size, ::cell_size].reshape(-1)
 
-    header = unpack_header(_cells_to_bytes(cells, HEADER_SIZE))
+    header = unpack_header(_header_cells_to_bytes(cells, HEADER_SIZE))
     if header.frame_number != 1:
-        raise FrameReadError("candidate cell size does not yield frame 1")
+        raise FrameReadError("candidate parameters do not yield frame 1")
     if header.payload_size > capacity:
-        raise FrameReadError("candidate cell size yields oversized payload")
+        raise FrameReadError("candidate parameters yield oversized payload")
 
     data_start = cell_cols * HEADER_CELL_ROWS
-    payload = _cells_to_bytes(cells[data_start:], header.payload_size)
+    payload = _data_cells_to_bytes(
+        cells[data_start:], header.payload_size, mode
+    )
     if crc32_bytes(payload) != header.crc32:
-        raise FrameReadError("candidate cell size yields CRC mismatch")
+        raise FrameReadError("candidate parameters yield CRC mismatch")

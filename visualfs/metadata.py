@@ -20,6 +20,7 @@ class FileMetadata:
     height: int | None = None
     cell_size: int | None = None
     version: int | None = None
+    mode: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -36,6 +37,8 @@ class FileMetadata:
             data["cell_size"] = self.cell_size
         if self.version is not None:
             data["version"] = self.version
+        if self.mode is not None:
+            data["mode"] = self.mode
         return data
 
 
@@ -46,6 +49,7 @@ def build_metadata(
     height: int | None = None,
     cell_size: int | None = None,
     version: int | None = METADATA_VERSION,
+    mode: str | None = None,
 ) -> FileMetadata:
     file_path = Path(path)
     stat = file_path.stat()
@@ -58,6 +62,7 @@ def build_metadata(
         height=height,
         cell_size=cell_size,
         version=version,
+        mode=mode,
     )
 
 
@@ -91,11 +96,14 @@ def metadata_from_bytes(data: bytes) -> FileMetadata:
     height = raw.get("height")
     cell_size = raw.get("cell_size")
     version = raw.get("version")
+    mode = raw.get("mode")
     for name, value in (("width", width), ("height", height), ("cell_size", cell_size)):
         if value is not None and (not isinstance(value, int) or value <= 0):
             raise ValueError(f"metadata {name} must be a positive integer")
     if version is not None and (not isinstance(version, int) or version <= 0):
         raise ValueError("metadata version must be a positive integer")
+    if mode is not None and not isinstance(mode, str):
+        raise ValueError("metadata mode must be a string")
 
     return FileMetadata(
         filename=raw["filename"],
@@ -106,5 +114,6 @@ def metadata_from_bytes(data: bytes) -> FileMetadata:
         height=height,
         cell_size=cell_size,
         version=version,
+        mode=mode,
     )
 

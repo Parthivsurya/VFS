@@ -15,6 +15,21 @@ HEADER_CELL_ROWS = 1
 BLACK = 0
 WHITE = 255
 
+MODE_BW1 = "bw1"
+MODE_GRAY2 = "gray2"
+SUPPORTED_MODES = (MODE_BW1, MODE_GRAY2)
+DEFAULT_MODE = MODE_BW1
+
+GRAY2_LEVELS = np.array([0, 85, 170, 255], dtype=np.uint8)
+
+
+def _bits_per_data_cell(mode: str) -> int:
+    if mode == MODE_BW1:
+        return 1
+    if mode == MODE_GRAY2:
+        return 2
+    raise ValueError(f"unknown mode {mode!r}; expected one of {SUPPORTED_MODES}")
+
 
 def cell_dimensions(width: int, height: int, cell_size: int) -> tuple[int, int]:
     if width <= 0 or height <= 0 or cell_size <= 0:
@@ -28,10 +43,27 @@ def cell_dimensions(width: int, height: int, cell_size: int) -> tuple[int, int]:
     return cell_cols, cell_rows
 
 
-def frame_payload_capacity(width: int, height: int, cell_size: int) -> int:
+def frame_payload_capacity(
+    width: int, height: int, cell_size: int, mode: str = DEFAULT_MODE
+) -> int:
     cell_cols, cell_rows = cell_dimensions(width, height, cell_size)
-    payload_bits = cell_cols * (cell_rows - HEADER_CELL_ROWS)
-    return payload_bits // 8
+    data_cells = cell_cols * (cell_rows - HEADER_CELL_ROWS)
+    return (data_cells * _bits_per_data_cell(mode)) // 8
+
+
+def _encode_payload_cells(payload: bytes, mode: str) -> np.ndarray:
+    """Return the grayscale pixel values for one payload, one value per cell."""
+    if not payload:
+        return np.empty(0, dtype=np.uint8)
+    arr = np.frombuffer(payload, dtype=np.uint8)
+    if mode == MODE_BW1:
+        return np.unpackbits(arr) * WHITE
+    if mode == MODE_GRAY2:
+        codes = np.stack(
+            [(arr >> 6) & 3, (arr >> 4) & 3, (arr >> 2) & 3, arr & 3], axis=1
+        ).reshape(-1)
+        return GRAY2_LEVELS[codes]
+    raise ValueError(f"unknown mode {mode!r}; expected one of {SUPPORTED_MODES}")
 
 
 def create_frame_image(
@@ -41,9 +73,10 @@ def create_frame_image(
     width: int = DEFAULT_WIDTH,
     height: int = DEFAULT_HEIGHT,
     cell_size: int = DEFAULT_CELL_SIZE,
+    mode: str = DEFAULT_MODE,
 ) -> Image.Image:
     """Create a lossless visual frame for one payload chunk."""
-    capacity = frame_payload_capacity(width, height, cell_size)
+    capacity = frame_payload_capacity(width, height, cell_size, mode)
     if len(payload) > capacity:
         raise ValueError(
             f"payload has {len(payload)} bytes but frame capacity is {capacity} bytes"
@@ -64,8 +97,8 @@ def create_frame_image(
 
     data_start = cell_cols * HEADER_CELL_ROWS
     if payload:
-        payload_bits = np.unpackbits(np.frombuffer(payload, dtype=np.uint8))
-        buf[data_start : data_start + payload_bits.size] = payload_bits * WHITE
+        payload_cells = _encode_payload_cells(payload, mode)
+        buf[data_start : data_start + payload_cells.size] = payload_cells
 
     small = Image.frombytes("L", (cell_cols, cell_rows), buf.tobytes())
     return small.resize((width, height), Image.Resampling.NEAREST)
@@ -80,6 +113,7 @@ def save_frame(
     width: int = DEFAULT_WIDTH,
     height: int = DEFAULT_HEIGHT,
     cell_size: int = DEFAULT_CELL_SIZE,
+    mode: str = DEFAULT_MODE,
 ) -> FrameHeader:
     """Create and save a frame, returning the header that was encoded."""
     header = FrameHeader(
@@ -94,7 +128,7 @@ def save_frame(
         width=width,
         height=height,
         cell_size=cell_size,
+        mode=mode,
     )
     image.save(Path(output_path), format="PNG")
     return header
-

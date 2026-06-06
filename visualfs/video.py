@@ -11,7 +11,12 @@ import tempfile
 
 from visualfs.decoder import DecodeResult, decode_frames
 from visualfs.encoder import EncodeResult, encode_file
-from visualfs.frame_generator import DEFAULT_CELL_SIZE, DEFAULT_HEIGHT, DEFAULT_WIDTH
+from visualfs.frame_generator import (
+    DEFAULT_CELL_SIZE,
+    DEFAULT_HEIGHT,
+    DEFAULT_MODE,
+    DEFAULT_WIDTH,
+)
 from visualfs.metadata import FileMetadata
 
 
@@ -338,6 +343,7 @@ def _encode_video_with_frames(
     width: int,
     height: int,
     cell_size: int,
+    mode: str,
     preset: str,
     progress: ProgressCallback | bool | None,
 ) -> VideoEncodeResult:
@@ -347,6 +353,7 @@ def _encode_video_with_frames(
         width=width,
         height=height,
         cell_size=cell_size,
+        mode=mode,
         force=overwrite_frames,
         progress=progress,
     )
@@ -380,6 +387,7 @@ def encode_video(
     width: int = DEFAULT_WIDTH,
     height: int = DEFAULT_HEIGHT,
     cell_size: int = DEFAULT_CELL_SIZE,
+    mode: str = DEFAULT_MODE,
     preset: str = DEFAULT_PRESET,
     progress: ProgressCallback | bool | None = True,
 ) -> VideoEncodeResult:
@@ -401,6 +409,7 @@ def encode_video(
             width=width,
             height=height,
             cell_size=cell_size,
+            mode=mode,
             preset=preset,
             progress=progress,
         )
@@ -418,6 +427,7 @@ def encode_video(
             width=width,
             height=height,
             cell_size=cell_size,
+            mode=mode,
             preset=preset,
             progress=progress,
         )
@@ -435,6 +445,7 @@ def encode_video(
             width=width,
             height=height,
             cell_size=cell_size,
+            mode=mode,
             preset=preset,
             progress=progress,
         )
@@ -502,6 +513,7 @@ def _decode_from_extracted_frames(
     width: int | None,
     height: int | None,
     cell_size: int | None,
+    mode: str | None,
     progress: ProgressCallback | bool | None,
 ) -> VideoDecodeResult:
     decoded: DecodeResult = decode_frames(
@@ -511,6 +523,7 @@ def _decode_from_extracted_frames(
         width=width,
         height=height,
         cell_size=cell_size,
+        mode=mode,
         progress=progress,
     )
     return VideoDecodeResult(
@@ -534,6 +547,7 @@ def decode_video(
     width: int | None = None,
     height: int | None = None,
     cell_size: int | None = None,
+    mode: str | None = None,
     progress: ProgressCallback | bool | None = True,
 ) -> VideoDecodeResult:
     """Decode a lossless VisualFS video directly into the original file."""
@@ -552,6 +566,7 @@ def decode_video(
             width=width,
             height=height,
             cell_size=cell_size,
+            mode=mode,
             progress=progress,
         )
 
@@ -569,6 +584,7 @@ def decode_video(
             width=width,
             height=height,
             cell_size=cell_size,
+            mode=mode,
             progress=progress,
         )
 
@@ -586,5 +602,6 @@ def decode_video(
             width=width,
             height=height,
             cell_size=cell_size,
+            mode=mode,
             progress=progress,
         )

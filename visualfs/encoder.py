@@ -9,7 +9,9 @@ import sys
 from visualfs.frame_generator import (
     DEFAULT_CELL_SIZE,
     DEFAULT_HEIGHT,
+    DEFAULT_MODE,
     DEFAULT_WIDTH,
+    SUPPORTED_MODES,
     frame_payload_capacity,
     save_frame,
 )
@@ -54,10 +56,13 @@ def encode_file(
     width: int = DEFAULT_WIDTH,
     height: int = DEFAULT_HEIGHT,
     cell_size: int = DEFAULT_CELL_SIZE,
+    mode: str = DEFAULT_MODE,
     force: bool = False,
     progress: ProgressCallback | bool | None = True,
 ) -> EncodeResult:
     """Encode a binary file into VisualFS PNG frames."""
+    if mode not in SUPPORTED_MODES:
+        raise ValueError(f"unknown mode {mode!r}; expected one of {SUPPORTED_MODES}")
     source = Path(input_path)
     destination = Path(output_dir)
     if not source.is_file():
@@ -73,9 +78,9 @@ def encode_file(
         for frame in existing_frames:
             frame.unlink()
 
-    capacity = frame_payload_capacity(width, height, cell_size)
+    capacity = frame_payload_capacity(width, height, cell_size, mode)
     metadata = build_metadata(
-        source, width=width, height=height, cell_size=cell_size
+        source, width=width, height=height, cell_size=cell_size, mode=mode
     )
     metadata_payload = metadata_to_bytes(metadata)
     if len(metadata_payload) > capacity:
@@ -96,6 +101,7 @@ def encode_file(
         width=width,
         height=height,
         cell_size=cell_size,
+        mode=mode,
     )
     if report is not None:
         report(1, total_frames)
@@ -111,6 +117,7 @@ def encode_file(
                 width=width,
                 height=height,
                 cell_size=cell_size,
+                mode=mode,
             )
             if report is not None:
                 report(frame_number, total_frames)

@@ -6,7 +6,13 @@ import sys
 from visualfs.checksum import sha256_file
 from visualfs.decoder import decode_frames
 from visualfs.encoder import encode_file
-from visualfs.frame_generator import DEFAULT_CELL_SIZE, DEFAULT_HEIGHT, DEFAULT_WIDTH
+from visualfs.frame_generator import (
+    DEFAULT_CELL_SIZE,
+    DEFAULT_HEIGHT,
+    DEFAULT_MODE,
+    DEFAULT_WIDTH,
+    SUPPORTED_MODES,
+)
 from visualfs.video import (
     DEFAULT_PRESET,
     X264_PRESETS,
@@ -20,6 +26,16 @@ def _add_encode_frame_options(parser: ArgumentParser) -> None:
     parser.add_argument("--width", type=int, default=DEFAULT_WIDTH)
     parser.add_argument("--height", type=int, default=DEFAULT_HEIGHT)
     parser.add_argument("--cell-size", type=int, default=DEFAULT_CELL_SIZE)
+    parser.add_argument(
+        "--mode",
+        choices=SUPPORTED_MODES,
+        default=DEFAULT_MODE,
+        help=(
+            f"cell encoding mode (default: {DEFAULT_MODE}). "
+            "bw1 = 1 bit per cell (black/white); gray2 = 2 bits per cell "
+            "(black/dark/light/white)"
+        ),
+    )
 
 
 def _add_decode_frame_options(parser: ArgumentParser) -> None:
@@ -40,6 +56,12 @@ def _add_decode_frame_options(parser: ArgumentParser) -> None:
         type=int,
         default=None,
         help="override cell size (auto-detected from frame 1 by default)",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=SUPPORTED_MODES,
+        default=None,
+        help="override cell encoding mode (auto-detected from frame 1 by default)",
     )
 
 
@@ -176,6 +198,7 @@ def _run_encode(args: Namespace) -> int:
         width=args.width,
         height=args.height,
         cell_size=args.cell_size,
+        mode=args.mode,
         force=args.force,
         progress=_progress_flag(args),
     )
@@ -194,6 +217,7 @@ def _run_decode(args: Namespace) -> int:
         width=args.width,
         height=args.height,
         cell_size=args.cell_size,
+        mode=args.mode,
         progress=_progress_flag(args),
     )
     print(f"decoded: {result.output_path}")
@@ -244,6 +268,7 @@ def _run_encode_video(args: Namespace) -> int:
         width=args.width,
         height=args.height,
         cell_size=args.cell_size,
+        mode=args.mode,
         preset=args.preset,
         progress=_progress_flag(args),
     )
@@ -269,6 +294,7 @@ def _run_decode_video(args: Namespace) -> int:
         width=args.width,
         height=args.height,
         cell_size=args.cell_size,
+        mode=args.mode,
         progress=_progress_flag(args),
     )
     print(f"decoded: {result.output_path}")

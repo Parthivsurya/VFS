@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from visualfs.checksum import sha256_file
-from visualfs.frame_generator import DEFAULT_CELL_SIZE
+from visualfs.frame_generator import DEFAULT_CELL_SIZE, DEFAULT_MODE
 from visualfs.frame_reader import (
     FrameReadError,
     detect_frame_parameters,
@@ -49,18 +49,28 @@ def _resolve_params(
     width: int | None,
     height: int | None,
     cell_size: int | None,
-) -> tuple[int, int, int]:
-    if width is not None and height is not None and cell_size is not None:
-        return width, height, cell_size
+    mode: str | None,
+) -> tuple[int, int, int, str]:
+    if (
+        width is not None
+        and height is not None
+        and cell_size is not None
+        and mode is not None
+    ):
+        return width, height, cell_size, mode
 
-    preferred = cell_size if cell_size is not None else DEFAULT_CELL_SIZE
-    detected_w, detected_h, detected_cs = detect_frame_parameters(
-        first_path, preferred_cell_size=preferred
+    preferred_cs = cell_size if cell_size is not None else DEFAULT_CELL_SIZE
+    preferred_mode = mode if mode is not None else DEFAULT_MODE
+    detected_w, detected_h, detected_cs, detected_mode = detect_frame_parameters(
+        first_path,
+        preferred_cell_size=preferred_cs,
+        preferred_mode=preferred_mode,
     )
     return (
         width if width is not None else detected_w,
         height if height is not None else detected_h,
         cell_size if cell_size is not None else detected_cs,
+        mode if mode is not None else detected_mode,
     )
 
 
@@ -72,6 +82,7 @@ def decode_frames(
     width: int | None = None,
     height: int | None = None,
     cell_size: int | None = None,
+    mode: str | None = None,
     progress: ProgressCallback | bool | None = True,
 ) -> DecodeResult:
     """Decode VisualFS PNG frames into the original file bytes."""
@@ -86,15 +97,19 @@ def decode_frames(
         raise DecodeError(f"no PNG frames found in {source_dir}")
 
     try:
-        width, height, cell_size = _resolve_params(
-            frame_paths[0], width, height, cell_size
+        width, height, cell_size, mode = _resolve_params(
+            frame_paths[0], width, height, cell_size, mode
         )
     except FrameReadError as exc:
         raise DecodeError(str(exc)) from exc
 
     try:
         first_frame = read_frame(
-            frame_paths[0], width=width, height=height, cell_size=cell_size
+            frame_paths[0],
+            width=width,
+            height=height,
+            cell_size=cell_size,
+            mode=mode,
         )
     except FrameReadError as exc:
         raise DecodeError(str(exc)) from exc
@@ -119,6 +134,10 @@ def decode_frames(
         raise DecodeError(
             f"metadata height={metadata.height} does not match runtime height={height}"
         )
+    if metadata.mode is not None and metadata.mode != mode:
+        raise DecodeError(
+            f"metadata mode={metadata.mode!r} does not match runtime mode={mode!r}"
+        )
 
     total_frames = first_frame.header.total_frames
     destination = _resolve_output_path(output_path, metadata)
@@ -137,7 +156,11 @@ def decode_frames(
         for path in frame_paths[1:]:
             try:
                 frame = read_frame(
-                    path, width=width, height=height, cell_size=cell_size
+                    path,
+                    width=width,
+                    height=height,
+                    cell_size=cell_size,
+                    mode=mode,
                 )
             except FrameReadError as exc:
                 raise DecodeError(str(exc)) from exc
