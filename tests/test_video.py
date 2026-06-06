@@ -5,6 +5,7 @@ import pytest
 from visualfs.video import (
     VideoExportError,
     _encoded_frame_count,
+    _extract_command,
     _frame_numbers,
     _video_command,
 )
@@ -39,3 +40,17 @@ def test_video_command_uses_lossless_60fps_settings(tmp_path):
 
 def test_encoded_frame_count_reads_final_progress_value():
     assert _encoded_frame_count("frame=1\nframe=541\nprogress=end\n") == 541
+
+
+def test_extract_command_writes_numbered_png_frames(tmp_path):
+    command = _extract_command(
+        "ffmpeg",
+        Path("visualfs.mp4"),
+        tmp_path,
+        overwrite=True,
+    )
+
+    assert "-map" in command
+    assert "0:v:0" in command
+    assert "-start_number" in command
+    assert str(tmp_path / "frame_%06d.png") in command

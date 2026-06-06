@@ -1,14 +1,23 @@
-"""Video export helpers for generated VisualFS PNG frames."""
+"""Video helpers for generated VisualFS PNG frames."""
 
 from dataclasses import dataclass
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
+
+from visualfs.decoder import DecodeResult, decode_frames
+from visualfs.frame_generator import DEFAULT_CELL_SIZE, DEFAULT_HEIGHT, DEFAULT_WIDTH
+from visualfs.metadata import FileMetadata
 
 
 class VideoExportError(ValueError):
     """Raised when PNG frames cannot be exported to video."""
+
+
+class VideoDecodeError(ValueError):
+    """Raised when a VisualFS video cannot be decoded."""
 
 
 @dataclass(frozen=True)
@@ -21,6 +30,23 @@ class VideoExportResult:
     @property
     def duration_seconds(self) -> float:
         return self.frame_count / self.fps
+
+
+@dataclass(frozen=True)
+class VideoFrameExtractionResult:
+    video_path: Path
+    frames_dir: Path
+    frame_count: int
+
+
+@dataclass(frozen=True)
+class VideoDecodeResult:
+    video_path: Path
+    output_path: Path
+    metadata: FileMetadata
+    sha256: str
+    total_frames: int
+    frames_dir: Path | None = None
 
 
 def _find_ffmpeg() -> str:
@@ -110,6 +136,31 @@ def _encoded_frame_count(progress_output: str) -> int | None:
     return frame_count
 
 
+def _extract_command(
+    ffmpeg: str,
+    video_path: Path,
+    frames_dir: Path,
+    *,
+    overwrite: bool,
+) -> list[str]:
+    return [
+        ffmpeg,
+        "-y" if overwrite else "-n",
+        "-nostats",
+        "-progress",
+        "pipe:1",
+        "-i",
+        str(video_path),
+        "-map",
+        "0:v:0",
+        "-vsync",
+        "0",
+        "-start_number",
+        "1",
+        str(frames_dir / "frame_%06d.png"),
+    ]
+
+
 def export_video(
     frames_dir: str | Path,
     output_path: str | Path,
@@ -156,3 +207,129 @@ def export_video(
         frame_count=len(numbers),
         fps=fps,
     )
+
+
+def extract_video_frames(
+    video_path: str | Path,
+    frames_dir: str | Path,
+    *,
+    overwrite: bool = False,
+) -> VideoFrameExtractionResult:
+    """Extract a VisualFS video back into frame_000001.png-style PNG frames."""
+    source = Path(video_path)
+    destination = Path(frames_dir)
+    if not source.is_file():
+        raise FileNotFoundError(f"video file does not exist: {source}")
+
+    destination.mkdir(parents=True, exist_ok=True)
+    existing_frames = sorted(destination.glob("frame_*.png"))
+    if existing_frames:
+        if not overwrite:
+            raise FileExistsError(
+                f"{destination} already contains extracted frames; "
+                "use overwrite=True to replace"
+            )
+        for frame in existing_frames:
+            frame.unlink()
+
+    command = _extract_command(
+        _find_ffmpeg(),
+        source,
+        destination,
+        overwrite=overwrite,
+    )
+    completed = subprocess.run(command, capture_output=True, text=True, check=False)
+    if completed.returncode != 0:
+        message = completed.stderr.strip() or completed.stdout.strip()
+        raise VideoDecodeError(f"ffmpeg failed: {message}")
+
+    try:
+        numbers = _frame_numbers(destination)
+    except VideoExportError as exc:
+        raise VideoDecodeError(str(exc)) from exc
+
+    return VideoFrameExtractionResult(
+        video_path=source,
+        frames_dir=destination,
+        frame_count=len(numbers),
+    )
+
+
+def _decode_from_extracted_frames(
+    video_path: Path,
+    frames_dir: Path,
+    output_path: str | Path,
+    *,
+    keep_frames: bool,
+    width: int,
+    height: int,
+    cell_size: int,
+) -> VideoDecodeResult:
+    decoded: DecodeResult = decode_frames(
+        frames_dir,
+        output_path,
+        width=width,
+        height=height,
+        cell_size=cell_size,
+    )
+    return VideoDecodeResult(
+        video_path=video_path,
+        output_path=decoded.output_path,
+        metadata=decoded.metadata,
+        sha256=decoded.sha256,
+        total_frames=decoded.total_frames,
+        frames_dir=frames_dir if keep_frames else None,
+    )
+
+
+def decode_video(
+    video_path: str | Path,
+    output_path: str | Path,
+    *,
+    frames_dir: str | Path | None = None,
+    keep_frames: bool = False,
+    overwrite_frames: bool = False,
+    width: int = DEFAULT_WIDTH,
+    height: int = DEFAULT_HEIGHT,
+    cell_size: int = DEFAULT_CELL_SIZE,
+) -> VideoDecodeResult:
+    """Decode a lossless VisualFS video directly into the original file."""
+    source = Path(video_path)
+    if frames_dir is not None:
+        extracted_dir = Path(frames_dir)
+        extract_video_frames(source, extracted_dir, overwrite=overwrite_frames)
+        return _decode_from_extracted_frames(
+            source,
+            extracted_dir,
+            output_path,
+            keep_frames=True,
+            width=width,
+            height=height,
+            cell_size=cell_size,
+        )
+
+    if keep_frames:
+        extracted_dir = Path(tempfile.mkdtemp(prefix="visualfs_frames_"))
+        extract_video_frames(source, extracted_dir, overwrite=True)
+        return _decode_from_extracted_frames(
+            source,
+            extracted_dir,
+            output_path,
+            keep_frames=True,
+            width=width,
+            height=height,
+            cell_size=cell_size,
+        )
+
+    with tempfile.TemporaryDirectory(prefix="visualfs_frames_") as temporary:
+        extracted_dir = Path(temporary)
+        extract_video_frames(source, extracted_dir, overwrite=True)
+        return _decode_from_extracted_frames(
+            source,
+            extracted_dir,
+            output_path,
+            keep_frames=False,
+            width=width,
+            height=height,
+            cell_size=cell_size,
+        )

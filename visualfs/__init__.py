@@ -2,12 +2,14 @@
 
 from visualfs.decoder import DecodeResult, decode_frames
 from visualfs.encoder import EncodeResult, encode_file
-from visualfs.video import VideoExportResult, export_video
+from visualfs.video import VideoDecodeResult, VideoExportResult, decode_video, export_video
 
 __all__ = [
     "DecodeResult",
     "EncodeResult",
+    "VideoDecodeResult",
     "VideoExportResult",
+    "decode_video",
     "decode_frames",
     "encode_file",
     "export_video",

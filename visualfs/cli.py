@@ -7,7 +7,7 @@ from visualfs.checksum import sha256_file
 from visualfs.decoder import decode_frames
 from visualfs.encoder import encode_file
 from visualfs.frame_generator import DEFAULT_CELL_SIZE, DEFAULT_HEIGHT, DEFAULT_WIDTH
-from visualfs.video import export_video
+from visualfs.video import decode_video, export_video
 
 
 def _add_frame_options(parser: ArgumentParser) -> None:
@@ -51,6 +51,27 @@ def build_parser() -> ArgumentParser:
         action="store_true",
         help="replace the output video if it already exists",
     )
+
+    decode_video_parser = subparsers.add_parser(
+        "decode-video", help="decode a VisualFS video into a file"
+    )
+    decode_video_parser.add_argument("video", help="VisualFS video to decode")
+    decode_video_parser.add_argument("output", help="path for recovered file")
+    decode_video_parser.add_argument(
+        "--frames-dir",
+        help="directory for extracted PNG frames; defaults to a temporary directory",
+    )
+    decode_video_parser.add_argument(
+        "--keep-frames",
+        action="store_true",
+        help="keep extracted frames when using the temporary frames directory",
+    )
+    decode_video_parser.add_argument(
+        "--overwrite-frames",
+        action="store_true",
+        help="replace existing frame_*.png files in --frames-dir",
+    )
+    _add_frame_options(decode_video_parser)
 
     return parser
 
@@ -114,6 +135,28 @@ def _run_video(args: Namespace) -> int:
     return 0
 
 
+def _run_decode_video(args: Namespace) -> int:
+    result = decode_video(
+        args.video,
+        args.output,
+        frames_dir=args.frames_dir,
+        keep_frames=args.keep_frames,
+        overwrite_frames=args.overwrite_frames,
+        width=args.width,
+        height=args.height,
+        cell_size=args.cell_size,
+    )
+    print(f"decoded: {result.output_path}")
+    print(f"video: {result.video_path}")
+    print(f"frames: {result.total_frames}")
+    print(f"bytes: {result.metadata.filesize}")
+    print(f"sha256: {result.sha256}")
+    if result.frames_dir is not None:
+        print(f"extracted_frames: {result.frames_dir}")
+    print("integrity: ok")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -127,6 +170,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_verify(args)
         if args.command == "video":
             return _run_video(args)
+        if args.command == "decode-video":
+            return _run_decode_video(args)
     except Exception as exc:
         print(f"visualfs: error: {exc}", file=sys.stderr)
         return 1

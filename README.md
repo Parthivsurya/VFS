@@ -35,6 +35,12 @@ Export generated frames as a 60 FPS video:
 visualfs video output_frames/ visualfs_60fps.mp4
 ```
 
+Decode directly from a VisualFS video:
+
+```sh
+visualfs decode-video visualfs_60fps.mp4 recovered.pdf
+```
+
 The video command uses `ffmpeg` from your PATH, or the optional `imageio-ffmpeg`
 package:
 
